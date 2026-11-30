@@ -915,6 +915,28 @@ pub fn retouch_analysis() -> Option<RetouchAnalysis> {
         .and_then(|guard| guard.as_ref().map(|session| session.analysis.clone()))
 }
 
+/// 自动磨皮建议（磨皮面板的「自动磨皮」）：
+///
+/// 优先复用当前图像的识别会话（皮肤 / 人脸 / 人像蒙版）；没有会话时按图像纹理
+/// 给保守建议——**不依赖模型可用**，所以 iOS 缺模型时也能一键自动磨皮。
+pub fn retouch_smooth_suggestion(image: &Image) -> crate::retouch::SmoothSuggestion {
+    let (width, height) = (image.width().max(1), image.height().max(1));
+    let fingerprint_value = fingerprint(image);
+    let masks = retouch_session_cell()
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|session| {
+                    session.fingerprint == fingerprint_value && session.size == (width, height)
+                })
+                .map(|session| session.masks.clone())
+        })
+        .unwrap_or_default();
+    crate::retouch::smooth::suggest(image, &masks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

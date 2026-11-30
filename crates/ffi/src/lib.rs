@@ -1033,6 +1033,46 @@ pub unsafe extern "C" fn fdxmp_retouch_analyze(
     })
 }
 
+/// 自动磨皮建议（磨皮面板的「自动磨皮」）：返回 JSON `SmoothSuggestion`。
+///
+/// 有识别会话时用蒙版（皮肤 / 人脸 / 人像）统计纹理与人脸占比；没有会话时
+/// 按图像纹理给保守建议。**不依赖模型是否可以加载**，所以缺模型也能用。
+/// 返回的字符串由调用方用 `fdxmp_string_free` 释放；失败返回 NULL。
+///
+/// # Safety
+///
+/// `rgba` 至少 `width × height × 4` 字节可读。
+#[no_mangle]
+pub unsafe extern "C" fn fdxmp_retouch_suggest_smooth(
+    rgba: *const u8,
+    width: u32,
+    height: u32,
+) -> *mut c_char {
+    guard(ptr::null_mut(), || {
+        let image = match rgba_to_image(rgba, width, height) {
+            Ok(image) => image,
+            Err(message) => {
+                set_last_error(message);
+                return ptr::null_mut();
+            }
+        };
+        #[cfg(any(feature = "ai", feature = "ai-static"))]
+        let suggestion = fdxmp_core::smartmask::runtime::retouch_smooth_suggestion(&image);
+        #[cfg(not(any(feature = "ai", feature = "ai-static")))]
+        let suggestion = fdxmp_core::retouch::suggest_smooth(
+            &image,
+            &fdxmp_core::retouch::RetouchMasks::default(),
+        );
+        match serde_json::to_string(&suggestion) {
+            Ok(text) => into_c_string(text),
+            Err(err) => {
+                set_last_error(format!("序列化磨皮建议失败：{err}"));
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
 /// AI 修图应用：按 `params_json`（RetouchParams）处理图像。
 ///
 /// 返回与 `fdxmp_render_*` 相同的载荷（8 字节大端宽高 + RGBA8），

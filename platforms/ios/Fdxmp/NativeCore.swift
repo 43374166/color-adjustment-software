@@ -275,6 +275,23 @@ final class NativeCore {
         return String(cString: pointer)
     }
 
+    /// 自动磨皮建议（核心按图像纹理 + 蒙版统计给强度 / 细节 / 半径）。
+    ///
+    /// 返回 JSON（`{strength, detail, radius, skin, texture, face_share, has_skin_mask, notes}`）；
+    /// 阻塞调用（缩略图统计，几十毫秒），必须在工作线程执行；失败返回 nil。
+    func retouchSuggestSmooth(buffer: RgbaBuffer) -> String? {
+        let pointer = buffer.pixels.withUnsafeBufferPointer { pixels in
+            fdxmp_retouch_suggest_smooth(
+                pixels.baseAddress,
+                UInt32(buffer.width),
+                UInt32(buffer.height)
+            )
+        }
+        guard let pointer else { return nil }
+        defer { fdxmp_string_free(pointer) }
+        return String(cString: pointer)
+    }
+
     /// 修图应用：按 RetouchParams JSON 处理图像，返回新的 RGBA 缓冲。
     ///
     /// 阻塞调用（同图第二次起会复用识别结果），必须在工作线程执行。

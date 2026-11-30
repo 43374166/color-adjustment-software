@@ -34,6 +34,8 @@ struct ValueSliderRow: View {
     @State private var dragging = false
     /// 轨道渐变配色（如色温蓝→黄、色调绿→洋红）；nil = 纯色轨道。
     var trackColors: [Color]? = nil
+    /// 数值前缀是否显示「+」（双向调整类参数用；强度类绝对值参数传 false）。
+    var showsSign: Bool = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -75,7 +77,7 @@ struct ValueSliderRow: View {
         case 1: formatted = String(format: "%.1f", value)
         default: formatted = String(format: "%.2f", value)
         }
-        if value > neutral, neutral == 0, decimals == 0 {
+        if value > neutral, neutral == 0, decimals == 0, showsSign {
             return "+\(formatted)"
         }
         return formatted

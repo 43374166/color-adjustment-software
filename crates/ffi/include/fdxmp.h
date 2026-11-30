@@ -231,6 +231,12 @@ int32_t fdxmp_smartmask_runtime_ready(void);
  * 用 fdxmp_string_free 释放；失败返回 NULL。 */
 char *fdxmp_retouch_analyze(const uint8_t *rgba, uint32_t width, uint32_t height);
 
+/* 自动磨皮建议（磨皮面板「自动磨皮」）：返回 JSON
+ * {"strength", "detail", "radius", "skin", "texture", "face_share",
+ *  "has_skin_mask", "notes"}；用 fdxmp_string_free 释放；失败返回 NULL。
+ * 有识别会话时用皮肤 / 人脸 / 人像蒙版统计，无会话时按图像纹理给保守建议。 */
+char *fdxmp_retouch_suggest_smooth(const uint8_t *rgba, uint32_t width, uint32_t height);
+
 /* 应用修图：params_json 为 RetouchParams JSON（见核心 retouch::RetouchParams）；
  * 返回 8 字节大端宽高 + RGBA8，用 fdxmp_bytes_free(ptr, len) 释放；失败返回 NULL。 */
 uint8_t *fdxmp_retouch_apply(const char *params_json,

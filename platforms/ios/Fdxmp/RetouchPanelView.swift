@@ -74,7 +74,7 @@ struct RetouchTouchLayer: View {
                             radius: Float(model.brushRadius) / 100,
                             strength: Float(model.brushStrength) / 100
                         )
-                    case .beauty:
+                    case .beauty, .smooth:
                         break
                     }
                 }
@@ -151,6 +151,8 @@ struct RetouchPanelView: View {
             switch model.retouchMode {
             case .beauty:
                 beautyContent
+            case .smooth:
+                smoothContent
             case .spot:
                 brushContent(
                     hint: "在画面上点按或轻拖瑕疵处 → 自动用周围皮肤盖住（手动祛斑笔）",
@@ -173,10 +175,11 @@ struct RetouchPanelView: View {
         }
     }
 
-    /// 修图工作台底部工具条：预设 / 修复 / 液化（图标 + 文字）。
+    /// 修图工作台底部工具条：预设 / 磨皮 / 修复 / 液化（图标 + 文字）。
     private var toolRow: some View {
         HStack(spacing: 0) {
             toolButton(.beauty, icon: "wand.and.stars")
+            toolButton(.smooth, icon: "face.smiling")
             toolButton(.spot, icon: "bandage")
             toolButton(.liquify, icon: "water.waves")
         }
@@ -414,6 +417,122 @@ struct RetouchPanelView: View {
             .allowsHitTesting(model.draggingSlider == nil)
             Spacer(minLength: 0)
         }
+    }
+
+    // MARK: - 磨皮（自动磨皮 + 强度 / 细节 / 半径）
+
+    /// 磨皮面板：一键「自动磨皮」+ 三个滑杆（互相叠加，实时预览）。
+    private var smoothContent: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 10) {
+                Button {
+                    model.autoSmooth()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                        Text("自动磨皮")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.22)))
+                    .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .disabled(model.retouchStage != nil)
+                Spacer()
+                Button("重置") {
+                    model.resetSmooth()
+                }
+                .font(.caption)
+                .foregroundStyle(
+                    model.state.retouch.smooth > 0
+                        ? Color.accentColor
+                        : Color.white.opacity(0.3)
+                )
+                .disabled(model.state.retouch.smooth <= 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .opacity(model.draggingSlider == nil ? 1 : 0)
+            .allowsHitTesting(model.draggingSlider == nil)
+
+            Text(smoothHint)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 2)
+                .opacity(model.draggingSlider == nil ? 1 : 0)
+
+            ValueSliderRow(
+                label: "强度",
+                value: model.state.retouch.smooth,
+                range: 0...100,
+                neutral: 0,
+                step: 5,
+                decimals: 0,
+                onBegin: { model.beginEdit() },
+                onChange: { model.updateSmoothStrength($0) },
+                onCommit: {
+                    model.commitEdit()
+                    model.recomputeRetouch(force: true)
+                },
+                showsSign: false
+            )
+            .opacity(model.sliderVisible("强度") ? 1 : 0)
+            .allowsHitTesting(model.sliderVisible("强度"))
+
+            ValueSliderRow(
+                label: "细节",
+                value: model.state.retouch.smoothDetail > 0
+                    ? model.state.retouch.smoothDetail : 50,
+                range: 0...100,
+                neutral: 50,
+                step: 5,
+                decimals: 0,
+                onBegin: { model.beginEdit() },
+                onChange: { model.updateSmoothDetail($0) },
+                onCommit: {
+                    model.commitEdit()
+                    model.recomputeRetouch(force: true)
+                }
+            )
+            .opacity(model.sliderVisible("细节") ? 1 : 0)
+            .allowsHitTesting(model.sliderVisible("细节"))
+
+            ValueSliderRow(
+                label: "半径",
+                value: model.state.retouch.smoothRadius > 0
+                    ? model.state.retouch.smoothRadius : 50,
+                range: 0...100,
+                neutral: 50,
+                step: 5,
+                decimals: 0,
+                onBegin: { model.beginEdit() },
+                onChange: { model.updateSmoothRadius($0) },
+                onCommit: {
+                    model.commitEdit()
+                    model.recomputeRetouch(force: true)
+                }
+            )
+            .opacity(model.sliderVisible("半径") ? 1 : 0)
+            .allowsHitTesting(model.sliderVisible("半径"))
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// 磨皮说明：有自动建议时显示建议值，否则解释原理。
+    private var smoothHint: String {
+        if let suggestion = model.smoothSuggestion {
+            let note = suggestion.notes.first.map { "（\($0)）" } ?? ""
+            return "建议：强度 \(Int(suggestion.strength))"
+                + " · 细节 \(Int(suggestion.detail))"
+                + " · 半径 \(Int(suggestion.radius))\(note)"
+        }
+        return "点「自动磨皮」按皮肤纹理自动定强度；也可直接拖滑杆。"
+            + "只作用于皮肤，保留睫毛 / 唇线 / 发丝细节。"
     }
 
     // MARK: - 一键修图

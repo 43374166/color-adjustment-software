@@ -18,12 +18,22 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+pub mod smooth;
+
+pub use smooth::{SmoothOptions, SmoothSuggestion};
+
 /// 修图参数（0..100 强度；缺省 0 = 不做任何处理）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RetouchParams {
     /// 去瑕疵（痘印 / 斑点）。
     pub blemish: f32,
+    /// 磨皮总强度（v1.7.0：磨皮面板 / 自动磨皮；Portraiture 风格边缘保留磨皮）。
+    pub smooth: f32,
+    /// 磨皮细节保留（0..100；缺省 / 0 = 50，越大越保纹理）。
+    pub smooth_detail: f32,
+    /// 磨皮半径（0..100；缺省 / 0 = 50，越大磨得越大块）。
+    pub smooth_radius: f32,
     /// 低频磨皮（光影 / 肤色不均）。
     pub smooth_low: f32,
     /// 中频磨皮（纹理）。
@@ -50,6 +60,9 @@ impl Default for RetouchParams {
     fn default() -> Self {
         Self {
             blemish: 0.0,
+            smooth: 0.0,
+            smooth_detail: 0.0,
+            smooth_radius: 0.0,
             smooth_low: 0.0,
             smooth_mid: 0.0,
             smooth_high: 0.0,
@@ -73,10 +86,16 @@ impl RetouchParams {
     /// 是否包含像素级修图（磨皮 / 去瑕疵 / 肤色）。
     pub fn has_pixel_pass(&self) -> bool {
         self.blemish > 0.0
+            || self.smooth > 0.0
             || self.smooth_low > 0.0
             || self.smooth_mid > 0.0
             || self.smooth_high > 0.0
             || self.skin_tone > 0.0
+    }
+
+    /// 磨皮参数（细节 / 半径未填写时按 50 兜底）。
+    pub fn smooth_options(&self) -> SmoothOptions {
+        SmoothOptions::from_params(self)
     }
 
     /// 是否请求 AI 人脸恢复增强。
@@ -389,9 +408,11 @@ pub fn apply(
     }
     let (width, height) = (image.width().max(1), image.height().max(1));
     let mut planes = to_planes(image);
-    let skin = masks
-        .skin
-        .clone()
+    // 皮肤作用域：皮肤蒙版 → 人脸 → 人像 → 全图（iOS 缺人脸解析模型时也不会
+    // 把整张图当皮肤磨；有蒙版时边界羽化，避免出现硬边）。
+    let fallback = smooth::skin_fallback(masks, width, height);
+    let has_mask = fallback.is_some();
+    let skin = fallback
         .map(|plane| plane_to_size(&plane, width, height))
         .unwrap_or_else(|| MaskPlane {
             width,
@@ -399,11 +420,18 @@ pub fn apply(
             data: vec![1.0; (width as usize) * (height as usize)],
         });
     // 柔化蒙版边界：磨皮 / 去瑕疵 / 肤色都按权重渐变，避免蒙版轮廓出现硬边。
-    let skin = soften_mask(&skin, (width.min(height) as f32 * 0.02).clamp(2.0, 24.0));
+    // 没有蒙版（全图）时不用羽化——那只是一次纯浪费的大半径模糊。
+    let skin = if has_mask {
+        soften_mask(&skin, (width.min(height) as f32 * 0.02).clamp(2.0, 24.0))
+    } else {
+        skin
+    };
 
     if params.has_pixel_pass() {
         blemish_pass(&mut planes, &skin, width, height, params.blemish);
         frequency_smooth(&mut planes, &skin, width, height, params);
+        // v1.7.0 磨皮（磨皮面板 / 自动磨皮）：边缘保留基础层分离 + 高频细节回植。
+        smooth::apply(&mut planes, &skin, width, height, &params.smooth_options());
         skin_tone_unify(&mut planes, &skin, width, height, params.skin_tone);
     }
 
@@ -413,6 +441,13 @@ pub fn apply(
     } else {
         smoothed
     }
+}
+
+/// 自动磨皮建议（磨皮面板的「自动磨皮」用）：按图像纹理 + 蒙版给强度 / 细节 / 半径。
+///
+/// 不依赖任何模型：蒙版缺失时按人脸 / 人像 / 全图兜底，并给出说明文案。
+pub fn suggest_smooth(image: &image::RgbaImage, masks: &RetouchMasks) -> SmoothSuggestion {
+    smooth::suggest(image, masks)
 }
 
 /// 变形阶段单独入口（测试 / 复用）。
@@ -497,10 +532,10 @@ pub fn warp(
 // ---------------------------------------------------------------------------
 
 /// 三通道 f32 平面（每通道一个 `Vec<f32>`，0..1）。
-struct Planes {
-    r: Vec<f32>,
-    g: Vec<f32>,
-    b: Vec<f32>,
+pub(crate) struct Planes {
+    pub(crate) r: Vec<f32>,
+    pub(crate) g: Vec<f32>,
+    pub(crate) b: Vec<f32>,
 }
 
 fn to_planes(image: &image::RgbaImage) -> Planes {
@@ -560,64 +595,56 @@ fn blur_plane(plane: &mut [f32], width: usize, height: usize, radius: f32) {
     }
 }
 
-fn box_blur(plane: &mut [f32], width: usize, height: usize, radius: usize) {
-    if width == 0 || height == 0 || radius == 0 {
+/// 盒式模糊（滑动窗口；3 次 ≈ 高斯）——磨皮模块也复用它做均值滤波。
+///
+/// 性能：O(N) 前缀滑动，不用逐像素查找窗口（修图滑杆要求 2048 长边实时）。
+pub(crate) fn box_blur(plane: &mut [f32], width: usize, height: usize, radius: usize) {
+    if width == 0 || height == 0 || radius == 0 || plane.len() < width * height {
         return;
     }
-    let mut temp = vec![0.0f32; plane.len()];
+    let radius = radius.min(width.max(height).saturating_sub(1)).max(1);
+    let mut temp = vec![0.0f32; width * height];
+    // 横向：逐行滑动窗口均值（边缘按有效像素数归一化）。
     for y in 0..height {
         let row = y * width;
         let mut sum = 0.0f32;
         let mut count = 0usize;
-        let window = |index: isize| -> Option<f32> {
-            if index < 0 || index >= width as isize {
-                None
-            } else {
-                Some(plane[row + index as usize])
-            }
-        };
-        for offset in -(radius as isize)..=radius as isize {
-            if let Some(value) = window(offset) {
-                sum += value;
-                count += 1;
-            }
+        for offset in 0..=radius.min(width - 1) {
+            sum += plane[row + offset];
+            count += 1;
         }
         for x in 0..width {
             temp[row + x] = sum / count.max(1) as f32;
-            if let Some(value) = window(x as isize - radius as isize) {
-                sum -= value;
-                count = count.saturating_sub(1);
+            let removed = x as isize - radius as isize;
+            let added = x as isize + radius as isize + 1;
+            if removed >= 0 {
+                sum -= plane[row + removed as usize];
+                count -= 1;
             }
-            if let Some(value) = window(x as isize + radius as isize + 1) {
-                sum += value;
+            if added < width as isize {
+                sum += plane[row + added as usize];
                 count += 1;
             }
         }
     }
+    // 纵向。
     for x in 0..width {
         let mut sum = 0.0f32;
         let mut count = 0usize;
-        let window = |index: isize| -> Option<f32> {
-            if index < 0 || index >= height as isize {
-                None
-            } else {
-                Some(temp[index as usize * width + x])
-            }
-        };
-        for offset in -(radius as isize)..=radius as isize {
-            if let Some(value) = window(offset) {
-                sum += value;
-                count += 1;
-            }
+        for offset in 0..=radius.min(height - 1) {
+            sum += temp[offset * width + x];
+            count += 1;
         }
         for y in 0..height {
             plane[y * width + x] = sum / count.max(1) as f32;
-            if let Some(value) = window(y as isize - radius as isize) {
-                sum -= value;
-                count = count.saturating_sub(1);
+            let removed = y as isize - radius as isize;
+            let added = y as isize + radius as isize + 1;
+            if removed >= 0 {
+                sum -= temp[removed as usize * width + x];
+                count -= 1;
             }
-            if let Some(value) = window(y as isize + radius as isize + 1) {
-                sum += value;
+            if added < height as isize {
+                sum += temp[added as usize * width + x];
                 count += 1;
             }
         }

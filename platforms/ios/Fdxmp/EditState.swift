@@ -450,6 +450,12 @@ func clampedCropRect(_ rect: CGRect) -> CGRect {
 /// AI 修图参数（与核心 `retouch::RetouchParams` 字段一一对应；0..100 强度）。
 struct RetouchUi: Equatable {
     var blemish: Float = 0
+    /// 磨皮总强度（v1.7.0 磨皮面板 / 自动磨皮；0 = 不磨）。
+    var smooth: Float = 0
+    /// 磨皮细节保留 0..100（0 = 核心按 50 兜底；越大越保纹理）。
+    var smoothDetail: Float = 0
+    /// 磨皮半径 0..100（0 = 核心按 50 兜底；越大磨得越大块）。
+    var smoothRadius: Float = 0
     var smoothLow: Float = 0
     var smoothMid: Float = 0
     var smoothHigh: Float = 0
@@ -472,6 +478,9 @@ struct RetouchUi: Equatable {
     var jsonObject: [String: Double] {
         [
             "blemish": Double(blemish),
+            "smooth": Double(smooth),
+            "smooth_detail": Double(smoothDetail),
+            "smooth_radius": Double(smoothRadius),
             "smooth_low": Double(smoothLow),
             "smooth_mid": Double(smoothMid),
             "smooth_high": Double(smoothHigh),
@@ -504,6 +513,9 @@ struct RetouchUi: Equatable {
             (root[key] as? NSNumber)?.floatValue ?? 0
         }
         params.blemish = number("blemish")
+        params.smooth = number("smooth")
+        params.smoothDetail = number("smooth_detail")
+        params.smoothRadius = number("smooth_radius")
         params.smoothLow = number("smooth_low")
         params.smoothMid = number("smooth_mid")
         params.smoothHigh = number("smooth_high")
@@ -583,6 +595,41 @@ struct RetouchAnalysisUi: Equatable {
     var hasFace: Bool { faces > 0 }
     /// 已有五官关键点（塑形可用）。
     var hasLandmarks: Bool { landmarks > 200 }
+}
+
+/// 自动磨皮建议（核心 `fdxmp_retouch_suggest_smooth` 返回的 JSON）。
+struct SmoothSuggestionUi: Equatable {
+    var strength: Float = 40
+    var detail: Float = 50
+    var radius: Float = 50
+    /// 皮肤占比 0..1。
+    var skin: Float = 1
+    /// 皮肤纹理强度 0..1。
+    var texture: Float = 0
+    /// 人脸占比 0..1。
+    var faceShare: Float = 0
+    /// 是否拿到皮肤蒙版。
+    var hasSkinMask: Bool = false
+    var notes: [String] = []
+
+    static func from(json: String) -> SmoothSuggestionUi? {
+        guard
+            let data = json.data(using: .utf8),
+            let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return nil
+        }
+        var suggestion = SmoothSuggestionUi()
+        suggestion.strength = (root["strength"] as? NSNumber)?.floatValue ?? 40
+        suggestion.detail = (root["detail"] as? NSNumber)?.floatValue ?? 50
+        suggestion.radius = (root["radius"] as? NSNumber)?.floatValue ?? 50
+        suggestion.skin = (root["skin"] as? NSNumber)?.floatValue ?? 1
+        suggestion.texture = (root["texture"] as? NSNumber)?.floatValue ?? 0
+        suggestion.faceShare = (root["face_share"] as? NSNumber)?.floatValue ?? 0
+        suggestion.hasSkinMask = (root["has_skin_mask"] as? NSNumber)?.boolValue ?? false
+        suggestion.notes = (root["notes"] as? [String]) ?? []
+        return suggestion
+    }
 }
 
 /// 修图预设分类（预设面板顶部的分类）。

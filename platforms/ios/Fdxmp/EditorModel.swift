@@ -2566,14 +2566,18 @@ final class EditorModel: ObservableObject {
     /// 污点修复 / 液化进行中（小加载提示）。
     @Published private(set) var manualWorkStage: String?
 
-    /// 修图子模式：美颜（预设 + 参数）/ 污点修复 / 液化。
+    /// 修图子模式：美颜（预设 + 参数）/ 磨皮 / 污点修复 / 液化。
     enum RetouchModeUi: String, CaseIterable, Identifiable {
         case beauty = "预设"
+        case smooth = "磨皮"
         case spot = "修复"
         case liquify = "液化"
 
         var id: String { rawValue }
     }
+
+    /// 自动磨皮建议（磨皮面板顶部显示「建议强度 / 细节 / 半径」）。
+    @Published private(set) var smoothSuggestion: SmoothSuggestionUi?
 
     @Published var retouchMode: RetouchModeUi = .beauty
     /// 笔刷半径（长边百分比，1..20）。
@@ -2803,6 +2807,7 @@ final class EditorModel: ObservableObject {
         retouchApplied = nil
         retouchAppliedReady = false
         retouchAnalysis = nil
+        smoothSuggestion = nil
         retouchWorkInFlight = false
         retouchPending = false
         healSpots.removeAll()
@@ -2949,6 +2954,88 @@ final class EditorModel: ObservableObject {
         }
         retouchDebounce = work
         retouchQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    // MARK: 磨皮（v1.7.0：自动磨皮 + 强度 / 细节 / 半径）
+
+    /// 自动磨皮：识别皮肤 / 人脸（有模型时）→ 核心按纹理给人脸合适的参数 → 应用。
+    ///
+    /// 不依赖模型：识别失败也能按图像纹理给保守建议。
+    func autoSmooth() {
+        guard let buffer = retouchInputBuffer, retouchStage == nil, manualWorkStage == nil else {
+            return
+        }
+        Haptics.light()
+        prepareVisionPersonMaskIfNeeded(force: true)
+        startRetouchStages()
+        let source = buffer
+        retouchQueue.async { [weak self] in
+            guard let self else { return }
+            var analysis: RetouchAnalysisUi?
+            if let json = NativeCore.shared.retouchAnalyze(buffer: source) {
+                analysis = RetouchAnalysisUi.from(json: json)
+            }
+            var suggestion: SmoothSuggestionUi?
+            if let json = NativeCore.shared.retouchSuggestSmooth(buffer: source) {
+                suggestion = SmoothSuggestionUi.from(json: json)
+            }
+            Task { @MainActor in
+                self.retouchAnalysis = analysis
+                guard let suggestion else {
+                    self.stopRetouchStages()
+                    self.showMessage("自动磨皮失败：\(NativeCore.shared.lastError() ?? "未知原因")")
+                    return
+                }
+                self.smoothSuggestion = suggestion
+                self.applyEdit("自动磨皮") { state in
+                    state.retouch.smooth = suggestion.strength
+                    state.retouch.smoothDetail = suggestion.detail
+                    state.retouch.smoothRadius = suggestion.radius
+                }
+                self.recomputeRetouch(completion: { self.stopRetouchStages() }, force: true)
+                var summary = "自动磨皮：强度 \(Int(suggestion.strength))"
+                    + " · 细节 \(Int(suggestion.detail))"
+                    + " · 半径 \(Int(suggestion.radius))"
+                if let note = suggestion.notes.first {
+                    summary += "（\(note)）"
+                }
+                self.showMessage(summary)
+            }
+        }
+    }
+
+    /// 磨皮强度滑杆（拖动中防抖重算；松手由面板提交重算）。
+    func updateSmoothStrength(_ value: Float) {
+        updateRetouch { retouch in
+            retouch.smooth = value
+            // 细节 / 半径没设过（0）时补默认 50：核心对 0 也按 50 处理，这里同步显示。
+            if retouch.smoothDetail <= 0 { retouch.smoothDetail = 50 }
+            if retouch.smoothRadius <= 0 { retouch.smoothRadius = 50 }
+        }
+    }
+
+    /// 磨皮细节保留滑杆（越大越保纹理）。
+    func updateSmoothDetail(_ value: Float) {
+        updateRetouch { $0.smoothDetail = value }
+    }
+
+    /// 磨皮半径滑杆（越大磨得越大块）。
+    func updateSmoothRadius(_ value: Float) {
+        updateRetouch { $0.smoothRadius = value }
+    }
+
+    /// 重置磨皮（只清磨皮参数，其它修图保留）。
+    func resetSmooth() {
+        let retouch = state.retouch
+        guard retouch.smooth > 0 || retouch.smoothDetail > 0 || retouch.smoothRadius > 0 else {
+            return
+        }
+        applyEdit("重置磨皮") { state in
+            state.retouch.smooth = 0
+            state.retouch.smoothDetail = 0
+            state.retouch.smoothRadius = 0
+        }
+        recomputeRetouch(force: true)
     }
 
     /// 修图预设缩略图（后台核心渲染：小图先修图、再过该预设的调色）。
